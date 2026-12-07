@@ -1,115 +1,50 @@
-> **Status: an earlier attempt, not part of Ghost.** Migrations and tests only, no
-> service and no screen: "who exists and what each business has installed" for the
-> earlier app-store design (with `cybercheck-marketplace` as the catalog). That role
-> is now `store_installs` and `store_grants` in `gcr-api-clean`. Its tests need
-> Postgres (`createdb core_test`).
-
----
-
 # cybercheck-core
 
-**Platform records only.** This is Step 2 of the App Store foundation.
+**What it is.** A small Postgres schema repo: 2 migration files, 1 test script and a CI workflow. It is an earlier design for CyberCheck's "platform records": which organizations and businesses exist, who or what can act for them, and which products each business has installed. There is no service and no screen.
 
-Core owns tenancy and installation **state**: who exists, and what each business
-has installed. It owns neither of the two things it sits between:
+**What it does.** `migrations/` creates a `core` schema with 16 tables and strict constraints. `tests/run_tests.sh` rebuilds a database, loads the migrations and checks that bad rows are rejected and good rows accepted.
 
-| Concern | Owner |
+**Status.** Earlier attempt, kept as a snapshot (the old README says it is "not part of Ghost"). Last real change was 2026-08-26 (4 feature commits); the 2026-09-29 commits only touched the README. I ran the tests against a local Postgres 16: 30 passed, 0 failed.
+
+## Where it fits
+
+Part of the CyberCheck side (the private business network) and the app-store idea. The old README says the "what each business has installed" role has since moved to `store_installs` and `store_grants` in `gcr-api-clean`, with `cybercheck-marketplace` as the catalog and `cybercheck-data-schema` and `cybercheck-identity` owning canonical facts and human identity. I did not check those repos. The node, device and agent tables echo the Ghost box idea (a "box" node kind, a physical Android device that must be attached to a node), but the repo has nothing about approvals, SMS, Paperclip or Jarvis.
+
+## How it works
+
+1. `migrations/001_platform.sql` creates schema `core`, two domains (`contract_id`: lowercase dotted or dashed ids; `semver`), and the tenancy and install tables.
+2. A business holds installations. Each `installations` row pins a copy of the manifest it was installed with (`pinned_manifest`), so a later catalog change cannot widen what a running install may do.
+3. A partial unique index `installations_one_live_per_product` allows one live install per business and product, while uninstalled rows stay as history so a product can be reinstalled. Check constraints force `installed_at` on installed rows, `failure_reason` on failed rows and `uninstalled_at` on uninstalled rows.
+4. `migrations/002_identity.sql` adds `agents`, `nodes`, `node_capabilities`, `devices` and `actors`, plus `workspaces.device_id`. The `actors` table has one row per acting identity (user, agent or system); a check constraint makes sure the kind and its id columns agree. An online node must have a heartbeat, a revoked agent must have a timestamp, a physical Android device must have a node.
+5. Secrets are never stored: `workspaces` keep only `external_reference` and `secret_reference` pointers.
+
+## What's inside
+
+| Path | Contents |
 |---|---|
-| What products *exist* — catalog, versions, releases | `cybercheck-marketplace` |
-| What a business *has installed* | **this repo** |
-| Canonical business facts — menus, hours, locations | `cybercheck-data-schema` |
+| `migrations/001_platform.sql` (164 lines) | `organizations`, `org_members`, `businesses`, `workspaces`, `products`, `product_versions`, `installations`, `installation_permissions`, `installation_surfaces`, `installation_bindings`, `service_registrations` |
+| `migrations/002_identity.sql` (110 lines) | `agents`, `nodes`, `node_capabilities`, `devices`, `actors` |
+| `tests/run_tests.sh` | rebuilds `$TEST_DB` (default `core_test`), seeds a sample organization "culturereset", business "coastal-grill" and product "qr-menu", then runs 30 expect-ok and expect-fail cases |
+| `.github/workflows/` | CI that runs the tests against a Postgres 16 service on push to `cybercheck-main` and on pull requests |
+| `LICENSE` | proprietary, all rights reserved |
 
-Canonical facts are keyed by the same `business_id` core issues, which is why
-uninstalling a product never touches them.
-
-
-
-<!-- branches:start -->
-## Branches
-
-*Read from GitHub on 2026-09-29. 3 branches.*
-
-- **Default branch on GitHub:** `cybercheck-main`. It does **not** yet have this README or the audit fixes; those are on `claude/repo-code-analysis-y4n1k7`, which contains every commit of `cybercheck-main` and more, so it can be fast-forwarded without losing anything.
-- **`claude/repo-code-analysis-y4n1k7`** is where the README audit, the screenshots and the fixes were made.
-- **1 other branch holds commits that `claude/repo-code-analysis-y4n1k7` does not have.** The newest is `claude/review-codebase-zips-hck9hd` (last commit 2026-08-28, 4 commits not in the work branch). Check it before assuming the work branch is the whole story.
-
-| Branch | Last commit | Not in the work branch | Last commit message |
-| --- | --- | --- | --- |
-| `claude/repo-code-analysis-y4n1k7` (work branch) | 2026-09-29 | - | this README and the audit fixes |
-| `claude/review-codebase-zips-hck9hd` | 2026-08-28 | 4 | Inventory: the two original builds, read properly |
-| `cybercheck-main` (default) | 2026-08-26 | 0 | feat(core): Add agent, node, device and actor identities |
-
-<!-- branches:end -->
-
-## Tables
-
-**Tenancy** — `organizations`, `org_members`, `businesses`, `workspaces`
-**Acting identities** — `agents`, `nodes`, `node_capabilities`, `devices`, `actors`
-**Catalog projection** — `products`, `product_versions`
-**Installation state** — `installations`, `installation_permissions`,
-`installation_surfaces`, `installation_bindings`, `service_registrations`
-
-Human identity lives in `cybercheck-identity`. `org_members` and `actors` store
-only the edge and an external `user_id`.
-
-## Resolving a request
-
-Before anything runs, three things resolve:
-
-| Question | Answer |
-|---|---|
-| **tenant** — which workspace? | `organizations` → `businesses` → `workspaces` |
-| **target** — which business or location? | `business_id`, plus a location id owned by `cybercheck-data-schema` |
-| **actor** — human or agent? | `actors` |
-
-`actors` is one row per acting identity, so "who is acting" has a single answer
-rather than three parallel ones. A `user` actor carries an external user id, an
-`agent` actor carries an agent, a `system` actor carries neither, and a check
-constraint makes any other shape impossible.
-
-A **node** is a registered compute environment that advertises capabilities and
-heartbeats. A **device** is an Android, browser or hardware identity that may be
-attached to a node or provisioned in the cloud, and a workspace can be backed by
-one — so persistent Android and browser state stays attached to the user across
-compute cycles.
-
-## Two decisions worth knowing
-
-**An installation pins the manifest it installed with.** `installations.pinned_manifest`
-is a copy, not a reference. A later catalog change must never retroactively widen
-what a running install may do — changing that is an explicit update that writes a
-new pinned manifest.
-
-**Uninstalled rows are kept.** The one-installation-per-product rule is a partial
-unique index over `status <> 'uninstalled'`, so history survives and the product
-can be reinstalled. Verified: install → uninstall → reinstall leaves the
-uninstalled row in place.
-
-## Enforced, not documented
-
-- an `installed` row must record `installed_at`; a `failed` row must record `failure_reason`
-- identifiers must be lowercase contract ids; versions must be semver
-- surface kinds, binding access modes, workspace kinds and member roles are constrained enums
-- workspaces hold `external_reference` and `secret_reference` — pointers only, never secrets
-
-## Tests
+## Run / deploy
 
 ```bash
 createdb core_test
-TEST_DB=core_test ./tests/run_tests.sh
+TEST_DB=core_test ./tests/run_tests.sh   # needs psql, createdb, dropdb on PATH
 ```
 
-30 cases, each asserting a specific rejection or success. A schema that never
-rejects anything is not enforcing anything.
+Nothing is deployed. The script uses the standard `PG*` variables and `TEST_DB`. Note that the script drops and recreates the named database.
 
-## History
+## Last month
 
-Before this, the repo held a Frappe app modelling 28 business entities. That was
-the wrong runtime — Frappe is research, not the platform, and canonical facts
-belong to `cybercheck-data-schema`. The entity model remains useful and is
-recoverable at commit `f65a04d`; it should be ported to `cybercheck-data-schema`
-as Postgres migrations rather than revived here.
+No commits since 2026-11-07. History: 2026-08-26 four feature commits (a Frappe-based control-plane app with an install-state model, then the universal schema as DocTypes, then replacing the Frappe app with Postgres platform records, then the agent/node/device/actor identities); 2026-09-29 four README-only commits. Other branches (not read): `claude/review-codebase-zips-hck9hd` (has 4 commits not in the work branch), `claude/repo-code-analysis-y4n1k7`, `ci/woodpecker`, `docs/product-readme`, `docs/repository-readme-overview`. The default branch is `cybercheck-main`.
 
-## License
+## Gaps and risks
 
-Proprietary. See `LICENSE`.
+- No application code: nothing reads or writes these tables. The schema is not wired into any service here.
+- Probably superseded by `store_installs` and `store_grants` in `gcr-api-clean` (per the old README).
+- The earlier Frappe entity model (28 business entities) is only recoverable from git history at commit `f65a04d`.
+- The old README said "30 cases"; the script has 30 passing checks, consistent with that.
+- The CI workflow has a throwaway local `postgres` password for the service container only. No other secrets found.
