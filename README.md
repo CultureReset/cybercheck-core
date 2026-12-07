@@ -113,3 +113,7 @@ as Postgres migrations rather than revived here.
 ## License
 
 Proprietary. See `LICENSE`.
+
+## Running the schema checks
+
+Treat [migrations](migrations/) and [tests/run_tests.sh](tests/run_tests.sh) as a database-only package. The two migrations cover platform installation state and identity. The tests need a PostgreSQL database dedicated to the test run. There is no application process to start from this checkout.
